@@ -34,7 +34,21 @@ Deno.serve(async(req)=>{
   if(action.startsWith("clients/")&&req.method==="DELETE"){const {error}=await supabase.from("clients").update({active:false,deleted_at:new Date().toISOString()}).eq("id",id);if(error)throw error;return json({ok:true})}
   if(action.startsWith("invite/")&&req.method==="POST"){const {data:c}=await supabase.from("clients").select("*").eq("id",id).eq("active",true).maybeSingle();if(!c)return json({error:"client not found"},404);const token=await open(c.telegram_bot_token_enc);const inv=await tg(token,"createChatInviteLink",{chat_id:c.telegram_chat_id,creates_join_request:true,name:"Mini tracking "+c.short_code});return json({invite_link:inv.invite_link})}
   if(action.startsWith("webhook/")&&req.method==="POST"){const {data:c}=await supabase.from("clients").select("*").eq("id",id).eq("active",true).maybeSingle();if(!c)return json({error:"client not found"},404);const token=await open(c.telegram_bot_token_enc);const secret=await open(c.telegram_webhook_secret_enc);const endpoint=Deno.env.get("SUPABASE_URL")+"/functions/v1/mini-api/telegram/"+c.short_code;const result=await tg(token,"setWebhook",{url:endpoint,secret_token:secret,allowed_updates:["chat_join_request"]});return json({ok:result===true||!!result,webhook_url:endpoint})}
-  if(action==="stats"&&req.method==="GET"){const {data}=await supabase.from("tracking_events").select("event_name,created_at,client_id").order("created_at",{ascending:false}).limit(500);return json({events:data||[]})}
+  if(action==="stats"&&req.method==="GET"){
+   const since=new Date(Date.now()-3*24*60*60*1000).toISOString();
+   const {data:clients,error:clientsError}=await supabase.from("clients").select("id,client_name,short_code,active").is("deleted_at",null).order("created_at",{ascending:false});
+   if(clientsError)throw clientsError;
+   const rows=await Promise.all((clients||[]).map(async(c:any)=>{
+    const countEvent=async(name:string)=>{
+     const {count,error}=await supabase.from("tracking_events").select("id",{count:"exact",head:true}).eq("client_id",c.id).eq("event_name",name).gte("created_at",since);
+     if(error)throw error;
+     return count||0;
+    };
+    const [adClicks,pageViews,telegramClicks,joinRequests]=await Promise.all([countEvent("AdClick"),countEvent("PageView"),countEvent("TelegramJoinClick"),countEvent("Subscribe")]);
+    return {client_id:c.id,client_name:c.client_name,short_code:c.short_code,active:c.active,ad_clicks:adClicks,page_views:pageViews,telegram_clicks:telegramClicks,join_requests:joinRequests,conversion_rate:adClicks?Number((joinRequests/adClicks*100).toFixed(1)):0};
+   }));
+   return json({period_days:3,clients:rows,totals:rows.reduce((a:any,c:any)=>({ad_clicks:a.ad_clicks+c.ad_clicks,page_views:a.page_views+c.page_views,telegram_clicks:a.telegram_clicks+c.telegram_clicks,join_requests:a.join_requests+c.join_requests}),{ad_clicks:0,page_views:0,telegram_clicks:0,join_requests:0})});
+  }
   return json({error:"not found"},404);
  }catch(e){return json({error:e instanceof Error?e.message:"server error"},500)}
 });
